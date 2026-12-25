@@ -3106,6 +3106,7 @@ function handleAdhocTaskSubmit(e) {
   document.getElementById('adhoc-title').value = '';
   document.getElementById('adhoc-note').value = '';
   saveWorkspaceData();
+  internalSyncToGoogleSheet(adhocToSheetRowPayload(newItem, workspaceData), workspaceData);
   renderAll();
   showToast(`Đã ghi vào Nhật ký (${sourceLabel}): ${code}`, 'success');
 }
@@ -3122,6 +3123,7 @@ function toggleAdhocTaskStatus(id) {
     item.status === 'completed' ? 'Đã xử lý xong việc phát sinh / cá nhân' : 'Chuyển sang trạng thái Đang xử lý'
   );
   saveWorkspaceData();
+  internalSyncToGoogleSheet(adhocToSheetRowPayload(item, workspaceData), workspaceData);
   renderAll();
 }
 
@@ -3145,6 +3147,8 @@ function addManualJournalEntry() {
   recordJournalLog('note', 'NHẬT KÝ NGÀY', text, 'Ghi chú nhật ký công việc hàng ngày của nhân viên');
   input.value = '';
   saveWorkspaceData();
+  const latestLog = Array.isArray(workspaceData.activityLogs) ? workspaceData.activityLogs[0] : null;
+  if (latestLog) internalSyncToGoogleSheet(journalNoteToSheetRowPayload(latestLog, workspaceData), workspaceData);
   renderAll();
   showToast('Đã lưu vào Nhật ký công việc hàng ngày!', 'success');
 }
@@ -5492,6 +5496,67 @@ function taskToSheetRowPayload(t, ws) {
   };
 }
 
+function isOanhWorkspace(ws) {
+  if (!ws) return false;
+  const em = String(ws.ownerEmail || '').toLowerCase();
+  const nm = String(ws.ownerName || '').toLowerCase();
+  return em.includes('oanh') || nm.includes('oanh');
+}
+
+function adhocToSheetRowPayload(item, ws) {
+  if (!item) return null;
+  const sourceLabels = {
+    boss: 'Phát sinh từ Sếp giao',
+    personal: 'Việc cá nhân tự ghi',
+    support: 'Hỗ trợ đột xuất'
+  };
+  const ownerName = (ws && ws.ownerName) || item.owner || '';
+  const ownerEmail = (ws && ws.ownerEmail) || '';
+  return {
+    code: item.code || item.id || ('PS-' + Date.now()),
+    dateStr: item.dateStr ? formatVNDate(item.dateStr) : '',
+    sourceLabel: sourceLabels[item.source] || 'Việc phát sinh',
+    title: item.title || '',
+    requester: item.requester || '',
+    statusLabel: item.status === 'completed' ? 'Đã hoàn thành' : 'Đang xử lý',
+    note: item.note || '',
+    ownerDisplay: ownerName && ownerEmail && ownerName !== ownerEmail ? `${ownerName} (${ownerEmail})` : (ownerName || ownerEmail),
+    updatedAt: formatVNDateTime(new Date())
+  };
+}
+
+function journalNoteToSheetRowPayload(log, ws) {
+  if (!log) return null;
+  const ownerName = (ws && ws.ownerName) || '';
+  const ownerEmail = (ws && ws.ownerEmail) || '';
+  const rawDate = log.dateStr || (log.timestamp ? log.timestamp.slice(0, 10) : '');
+  return {
+    code: log.id || ('NK-' + Date.now()),
+    dateStr: rawDate ? formatVNDate(rawDate) : '',
+    sourceLabel: 'Nhật ký công việc hàng ngày',
+    title: log.title || '',
+    requester: 'Nhân viên tự ghi',
+    statusLabel: 'Đã ghi nhận',
+    note: log.detail || '',
+    ownerDisplay: ownerName && ownerEmail && ownerName !== ownerEmail ? `${ownerName} (${ownerEmail})` : (ownerName || ownerEmail),
+    updatedAt: log.timestamp ? formatVNDateTime(log.timestamp) : formatVNDateTime(new Date())
+  };
+}
+
+function internalSyncToGoogleSheet(itemPayload, ws) {
+  const webhookUrl = typeof getOTPWebhookUrl === 'function' ? getOTPWebhookUrl() : '';
+  if (!webhookUrl || !itemPayload || !itemPayload.code || ORDER_DEMO_MODE) return;
+  if (!isOanhWorkspace(ws || workspaceData)) return;
+  fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'sync_internal_sheet',
+      item: itemPayload
+    })
+  }).catch(err => console.warn('Internal → Google Sheet sync warning:', err));
+}
+
 function taskSyncToGoogleSheet(task, ws) {
   const webhookUrl = typeof getOTPWebhookUrl === 'function' ? getOTPWebhookUrl() : '';
   if (!webhookUrl || !task || ORDER_DEMO_MODE) return;
@@ -5573,23 +5638,55 @@ async function orderSyncAllToGoogleSheet() {
     });
   });
 
-  if (!rows.length) {
-    showToast('Hiện chưa có Order hay Hồ sơ nào để đồng bộ sang Google Sheet.', 'info');
+  // 3. Toàn bộ Nhật ký / Việc phát sinh nội bộ của nhân viên Oanh (tab "Oanh - phát sinh nội bộ")
+  const internalItems = [];
+  const seenInternalCodes = new Set();
+  wsList.forEach(ws => {
+    if (!isOanhWorkspace(ws)) return;
+    (ws.adhocTasks || []).forEach(item => {
+      if (!item) return;
+      const r = adhocToSheetRowPayload(item, ws);
+      if (!r) return;
+      let code = String(r.code || item.id || '').trim();
+      if (seenInternalCodes.has(code)) {
+        code = `${code} [${String(item.id || internalItems.length).slice(-4)}]`;
+      }
+      r.code = code;
+      seenInternalCodes.add(code);
+      internalItems.push(r);
+    });
+    (ws.activityLogs || []).forEach(log => {
+      if (!log || log.type !== 'note') return;
+      const r = journalNoteToSheetRowPayload(log, ws);
+      if (!r) return;
+      let code = String(r.code || '').trim();
+      if (seenInternalCodes.has(code)) {
+        code = `${code}-${internalItems.length}`;
+      }
+      r.code = code;
+      seenInternalCodes.add(code);
+      internalItems.push(r);
+    });
+  });
+
+  if (!rows.length && !internalItems.length) {
+    showToast('Hiện chưa có Order, Hồ sơ hay Phát sinh nội bộ nào để đồng bộ sang Google Sheet.', 'info');
     return;
   }
-  showToast(`⏳ Đang đồng bộ ${rows.length} Hồ sơ & Order sang Google Sheet...`, 'info');
+  showToast(`⏳ Đang đồng bộ ${rows.length} Hồ sơ/Order (Tổng quan chung) & ${internalItems.length} Phát sinh nội bộ của Oanh...`, 'info');
   try {
     const resp = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
         action: 'sync_orders_bulk',
-        orders: rows
+        orders: rows,
+        internalItems: internalItems
       })
     });
     const res = await resp.json();
     if (res && res.ok) {
-      showToast(`✅ Đã đồng bộ ${res.count || rows.length}/${rows.length} Hồ sơ & Order vào Google Sheet thành công!`, 'success');
+      showToast(`✅ Đã đồng bộ ${res.count ?? rows.length} mục vào "Tổng quan chung" và ${res.internalCount ?? internalItems.length} mục vào "Oanh - phát sinh nội bộ"!`, 'success');
     } else {
       showToast('⚠️ Không thể ghi vào Google Sheet: ' + ((res && res.error) || 'Vui lòng kiểm tra lại Mã.gs và quyền chia sẻ Sheet'), 'error');
     }

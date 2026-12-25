@@ -1715,17 +1715,28 @@ function doPost(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 1C. TỰ ĐỘNG GHI / CẬP NHẬT ORDER VÀO GOOGLE SHEET CỦA OANH
+    // 1C. TỰ ĐỘNG GHI / CẬP NHẬT ORDER & PHÁT SINH NỘI BỘ VÀO GOOGLE SHEET CỦA OANH
     if (data.action === "sync_order_sheet" && data.order) {
       upsertOrdersToSheet([data.order]);
       return ContentService.createTextOutput(JSON.stringify({ ok: true, action: "sync_order_sheet" }))
         .setMimeType(ContentService.MimeType.JSON);
     }
 
-    if (data.action === "sync_orders_bulk" && data.orders) {
-      var count = upsertOrdersToSheet(data.orders);
-      return ContentService.createTextOutput(JSON.stringify({ ok: true, action: "sync_orders_bulk", count: count }))
+    if (data.action === "sync_internal_sheet" && data.item) {
+      upsertOanhInternalToSheet([data.item]);
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, action: "sync_internal_sheet" }))
         .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (data.action === "sync_orders_bulk") {
+      var count = data.orders ? upsertOrdersToSheet(data.orders) : 0;
+      var internalCount = data.internalItems ? upsertOanhInternalToSheet(data.internalItems) : 0;
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: true,
+        action: "sync_orders_bulk",
+        count: count,
+        internalCount: internalCount
+      })).setMimeType(ContentService.MimeType.JSON);
     }
 
     // 2. LƯU DỮ LIỆU ĐỒNG BỘ TOÀN HỆ THỐNG (CLOUD SYNC SAVE)
@@ -1792,7 +1803,7 @@ var FILTER_ONLY_OANH = false;
 function upsertOrdersToSheet(orders) {
   if (!orders || !orders.length || !OANH_ORDER_SHEET_ID) return 0;
   var ss = SpreadsheetApp.openById(OANH_ORDER_SHEET_ID);
-  var sheet = ss.getSheets()[0];
+  var sheet = ss.getSheetByName("Tổng quan chung") || ss.getSheets()[0];
   var headers = [
     "Mã Order", "Trạng thái", "Tên người gửi", "Email người gửi",
     "Đơn vị gửi", "Loại hồ sơ", "Nhân viên xử lý", "Chi phí dự kiến (VND)",
@@ -1800,7 +1811,6 @@ function upsertOrdersToSheet(orders) {
     "Ghi chú / Link đính kèm", "Lý do hủy / từ chối", "Đánh giá sao & Nhận xét", "Cập nhật gần nhất"
   ];
 
-  // Nếu sheet chưa có tiêu đề thì tự tạo dòng 1, hoặc nếu ô A1 khác "Mã Order" và đã có dữ liệu riêng thì tạo tab "Order_PhapChe"
   if (sheet.getLastRow() === 0) {
     sheet.appendRow(headers);
     sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#9e0b22").setFontColor("#ffffff");
@@ -1866,6 +1876,68 @@ function upsertOrdersToSheet(orders) {
   } finally {
     lock.releaseLock();
   }
+}
+
+function upsertOanhInternalToSheet(items) {
+  if (!items || !items.length || !OANH_ORDER_SHEET_ID) return 0;
+  var ss = SpreadsheetApp.openById(OANH_ORDER_SHEET_ID);
+  var sheet = ss.getSheetByName("Oanh - phát sinh nội bộ") || ss.insertSheet("Oanh - phát sinh nội bộ");
+  var headers = [
+    "Mã mục", "Ngày thực hiện", "Nguồn / Loại", "Nội dung đầu mục",
+    "Người giao / Đơn vị", "Trạng thái", "Ghi chú chi tiết", "Nhân viên", "Cập nhật gần nhất"
+  ];
+
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#1e3a8a").setFontColor("#ffffff");
+    sheet.setFrozenRows(1);
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var lastRow = sheet.getLastRow();
+    var codeRowMap = {};
+    if (lastRow > 1) {
+      var existingCodes = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+      for (var i = 0; i < existingCodes.length; i++) {
+        var c = String(existingCodes[i][0] || "").trim();
+        if (c) codeRowMap[c] = i + 2;
+      }
+    }
+
+    var synced = 0;
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      if (!it || !it.code) continue;
+      var rowVals = [
+        it.code || "",
+        it.dateStr || "",
+        it.sourceLabel || "",
+        it.title || "",
+        it.requester || "",
+        it.statusLabel || "",
+        it.note || "",
+        it.ownerDisplay || "",
+        it.updatedAt || ""
+      ];
+      if (codeRowMap[it.code]) {
+        sheet.getRange(codeRowMap[it.code], 1, 1, headers.length).setValues([rowVals]);
+      } else {
+        sheet.appendRow(rowVals);
+        codeRowMap[it.code] = sheet.getLastRow();
+      }
+      synced++;
+    }
+    return synced;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function capQuyenGoogleSheet() {
+  var ss = SpreadsheetApp.openById(OANH_ORDER_SHEET_ID);
+  Logger.log("OK: " + ss.getName());
 }</pre>
         </div>
 
