@@ -4420,6 +4420,7 @@ function handleTaskSubmit(e) {
       }
 
       workspaceData.tasks[idx] = { ...oldTask, ...payload, completedAt, updatedAt: new Date().toISOString() };
+      taskSyncToGoogleSheet(workspaceData.tasks[idx], workspaceData);
       recordJournalLog(
         payload.status === 'completed' ? 'completed' : 'updated',
         payload.code,
@@ -4439,6 +4440,7 @@ function handleTaskSubmit(e) {
       managerFeedback: ''
     };
     workspaceData.tasks.unshift(newTask);
+    taskSyncToGoogleSheet(newTask, workspaceData);
     localStorage.removeItem(STORAGE_KEYS.TASK_DRAFT); // Clear auto-saved draft
     recordJournalLog(
       'created',
@@ -4476,6 +4478,7 @@ function quickToggleComplete(taskId) {
     showToast(isLate ? `Đã hoàn thành hồ sơ ${task.code} (Ghi nhận: Hoàn thành muộn - ${lateDuration})` : `Tuyệt vời! Đã hoàn thành hồ sơ ${task.code} đúng hạn`, isLate ? 'warning' : 'success');
   }
   saveWorkspaceData();
+  taskSyncToGoogleSheet(task, workspaceData);
   renderAll();
 }
 
@@ -5447,6 +5450,63 @@ function orderToSheetRowPayload(o) {
   };
 }
 
+function taskToSheetRowPayload(t, ws) {
+  if (!t) return null;
+  const eff = typeof getEffectiveStatus === 'function' ? getEffectiveStatus(t) : t.status;
+  const statusLabels = {
+    pending: 'Chưa duyệt / Chờ',
+    in_progress: 'Đang xử lý',
+    completed: 'Hoàn thành đúng hạn',
+    completed_late: 'Hoàn thành muộn',
+    overdue: 'Quá hạn'
+  };
+  const prMeta = ORDER_PRIORITY[t.priority] || ORDER_PRIORITY.medium;
+  const ownerName = (ws && ws.ownerName) || t.assignee || '';
+  const ownerEmail = (ws && ws.ownerEmail) || t.assignee || '';
+  const noteParts = [];
+  if (t.link) noteParts.push(t.link);
+  if (t.notes) noteParts.push(t.notes);
+  if (typeof t.progress === 'number') noteParts.push(`Tiến độ: ${t.progress}%`);
+  const ratingText = Number(t.rating) > 0
+    ? `${t.rating}/5 ★${t.managerFeedback ? ' — ' + t.managerFeedback : ''}`
+    : (t.managerFeedback ? `Nhận xét QL: ${t.managerFeedback}` : '');
+  return {
+    code: t.code || t.id || '',
+    statusLabel: statusLabels[eff] || eff || 'Đang xử lý',
+    senderName: t.client || ownerName || 'Nội bộ',
+    senderEmail: ownerEmail,
+    department: 'Hồ sơ nội bộ',
+    docType: t.category || 'Khác',
+    assigneeName: ownerName,
+    assigneeEmail: ownerEmail,
+    assigneeDisplay: ownerName && ownerName !== ownerEmail ? `${ownerName} (${ownerEmail})` : (ownerEmail || ownerName),
+    cost: 0,
+    priorityLabel: prMeta.label || t.priority || 'Trung bình',
+    sentDate: t.assignedDate ? formatVNDate(t.assignedDate) : '',
+    deadline: t.deadline ? formatVNDate(t.deadline) : '',
+    content: t.title || '',
+    note: noteParts.join(' • '),
+    cancelReason: '',
+    ratingText,
+    updatedAt: t.updatedAt ? formatVNDateTime(t.updatedAt) : formatVNDateTime(new Date())
+  };
+}
+
+function taskSyncToGoogleSheet(task, ws) {
+  const webhookUrl = typeof getOTPWebhookUrl === 'function' ? getOTPWebhookUrl() : '';
+  if (!webhookUrl || !task || ORDER_DEMO_MODE) return;
+  const row = taskToSheetRowPayload(task, ws || workspaceData);
+  if (!row || !row.code) return;
+  fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'sync_order_sheet',
+      order: row
+    })
+  }).catch(err => console.warn('Task → Google Sheet sync warning:', err));
+}
+
 function orderSyncToGoogleSheet(order) {
   const webhookUrl = typeof getOTPWebhookUrl === 'function' ? getOTPWebhookUrl() : '';
   if (!webhookUrl || !order || ORDER_DEMO_MODE) return;
@@ -5468,13 +5528,39 @@ async function orderSyncAllToGoogleSheet() {
     showToast('Chưa cấu hình link Google Apps Script (Webhook)!', 'error');
     return;
   }
+  const rows = [];
+  const seenCodes = new Set();
+
+  // 1. Toàn bộ Order từ Cổng Tiếp Nhận (#order)
   const src = Array.isArray(orderList) ? orderList : [];
-  if (!src.length) {
-    showToast('Hiện chưa có Order nào để đồng bộ sang Google Sheet.', 'info');
+  src.forEach(o => {
+    const r = orderToSheetRowPayload(o);
+    if (r && r.code && !seenCodes.has(r.code)) {
+      seenCodes.add(r.code);
+      rows.push(r);
+    }
+  });
+
+  // 2. Toàn bộ Hồ sơ nhân viên tạo trực tiếp trong Bảng Hồ sơ (teamWorkspaces / workspaceData)
+  const wsList = (typeof isManager === 'function' && isManager(currentUser) && typeof teamWorkspaces === 'object' && teamWorkspaces)
+    ? Object.values(teamWorkspaces)
+    : (workspaceData ? [workspaceData] : []);
+
+  wsList.forEach(ws => {
+    if (!ws || !Array.isArray(ws.tasks)) return;
+    ws.tasks.forEach(t => {
+      if (!t || !t.code || seenCodes.has(t.code)) return;
+      seenCodes.add(t.code);
+      const r = taskToSheetRowPayload(t, ws);
+      if (r) rows.push(r);
+    });
+  });
+
+  if (!rows.length) {
+    showToast('Hiện chưa có Order hay Hồ sơ nào để đồng bộ sang Google Sheet.', 'info');
     return;
   }
-  const rows = src.map(orderToSheetRowPayload).filter(Boolean);
-  showToast(`⏳ Đang đồng bộ ${rows.length} Order sang Google Sheet...`, 'info');
+  showToast(`⏳ Đang đồng bộ ${rows.length} Hồ sơ & Order sang Google Sheet...`, 'info');
   try {
     const resp = await fetch(webhookUrl, {
       method: 'POST',
@@ -5486,7 +5572,7 @@ async function orderSyncAllToGoogleSheet() {
     });
     const res = await resp.json();
     if (res && res.ok) {
-      showToast(`✅ Đã đồng bộ ${res.count || rows.length} Order vào Google Sheet thành công!`, 'success');
+      showToast(`✅ Đã đồng bộ ${res.count || rows.length} Hồ sơ & Order vào Google Sheet thành công!`, 'success');
     } else {
       showToast('⚠️ Không thể ghi vào Google Sheet: ' + ((res && res.error) || 'Vui lòng kiểm tra lại Mã.gs và quyền chia sẻ Sheet'), 'error');
     }
