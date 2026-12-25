@@ -2086,7 +2086,7 @@ function updateUserUI() {
 function openPersonalGoogleApp(appType) {
   const email = encodeURIComponent(currentUser.email || '');
   const urls = {
-    drive: `https://drive.google.com/drive/u/0/?authuser=${email}`,
+    drive: 'https://docs.google.com/spreadsheets/d/1BuSO8pgoRVY1qomPyWUgVYaj0GtYRnCO4YCAOGaWRzA/edit?gid=0#gid=0',
     gmail: `https://mail.google.com/mail/u/?authuser=${email}`,
     doc: `https://docs.google.com/document/create?authuser=${email}`,
     sheet: `https://docs.google.com/spreadsheets/create?authuser=${email}`
@@ -6946,7 +6946,7 @@ function orderRenderInbox(containerId = 'orders-inbox-root', isDemo = false) {
       <div class="flex items-center gap-3"><div class="w-11 h-11 rounded-2xl crimson-card-header flex items-center justify-center shadow"><i data-lucide="mail-open" class="w-5 h-5"></i></div>
         <div><div class="font-extrabold text-slate-800">Hộp Tiếp Nhận Hồ Sơ</div><div class="text-[11px] text-slate-500">Yêu cầu từ các phòng ban gửi tới — kéo thả thẻ để đổi trạng thái</div></div></div>
       <div class="flex flex-wrap items-center gap-2">${satisfactionBadge}${scopeToggle}
-        ${!isDemo ? `<button onclick="orderSyncAllToGoogleSheet()" class="order-btn-ghost order-btn-xs text-emerald-700 border-emerald-200 hover:bg-emerald-50"><i data-lucide="sheet" class="w-3.5 h-3.5"></i>Đồng bộ Google Sheet</button>` : ''}
+        ${!isDemo ? `<button onclick="orderSyncAllToGoogleSheet()" class="hidden order-btn-ghost order-btn-xs text-emerald-700 border-emerald-200 hover:bg-emerald-50"><i data-lucide="sheet" class="w-3.5 h-3.5"></i>Đồng bộ Google Sheet</button>` : ''}
         <button onclick="orderCopyPortalLink()" class="order-btn-ghost order-btn-xs"><i data-lucide="link" class="w-3.5 h-3.5"></i>Copy link Cổng Tiếp Nhận</button>
         ${!isDemo ? `<button onclick="location.hash='order'" class="order-btn-primary order-btn-xs"><i data-lucide="external-link" class="w-3.5 h-3.5"></i>Mở Cổng Tiếp Nhận</button>` : ''}
       </div>
