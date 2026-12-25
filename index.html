@@ -1715,6 +1715,19 @@ function doPost(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
 
+    // 1C. TỰ ĐỘNG GHI / CẬP NHẬT ORDER VÀO GOOGLE SHEET CỦA OANH
+    if (data.action === "sync_order_sheet" && data.order) {
+      upsertOrdersToSheet([data.order]);
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, action: "sync_order_sheet" }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (data.action === "sync_orders_bulk" && data.orders) {
+      var count = upsertOrdersToSheet(data.orders);
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, action: "sync_orders_bulk", count: count }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
     // 2. LƯU DỮ LIỆU ĐỒNG BỘ TOÀN HỆ THỐNG (CLOUD SYNC SAVE)
     if (data.action === "sync_save") {
       saveToProperties(data.payload || "{}");
@@ -1769,6 +1782,90 @@ function loadFromProperties() {
     str += props.getProperty("CHUNK_" + i) || "";
   }
   return str;
+}
+
+// ID Google Sheet của Oanh (từ link bạn cung cấp)
+var OANH_ORDER_SHEET_ID = "1BuSO8pgoRVY1qomPyWUgVYaj0GtYRnCO4YCAOGaWRzA";
+// Đổi thành true nếu CHỈ muốn ghi các Order giao cho Oanh (mặc định false = ghi tất cả Order)
+var FILTER_ONLY_OANH = false;
+
+function upsertOrdersToSheet(orders) {
+  if (!orders || !orders.length || !OANH_ORDER_SHEET_ID) return 0;
+  var ss = SpreadsheetApp.openById(OANH_ORDER_SHEET_ID);
+  var sheet = ss.getSheets()[0];
+  var headers = [
+    "Mã Order", "Trạng thái", "Tên người gửi", "Email người gửi",
+    "Đơn vị gửi", "Loại hồ sơ", "Nhân viên xử lý", "Chi phí dự kiến (VND)",
+    "Mức độ ưu tiên", "Ngày gửi", "Hạn cuối", "Nội dung hồ sơ",
+    "Ghi chú / Link đính kèm", "Lý do hủy / từ chối", "Đánh giá sao & Nhận xét", "Cập nhật gần nhất"
+  ];
+
+  // Nếu sheet chưa có tiêu đề thì tự tạo dòng 1, hoặc nếu ô A1 khác "Mã Order" và đã có dữ liệu riêng thì tạo tab "Order_PhapChe"
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#9e0b22").setFontColor("#ffffff");
+    sheet.setFrozenRows(1);
+  } else if (String(sheet.getRange(1, 1).getValue()).trim() !== "Mã Order") {
+    sheet = ss.getSheetByName("Order_PhapChe") || ss.insertSheet("Order_PhapChe");
+    if (sheet.getLastRow() === 0) {
+      sheet.appendRow(headers);
+      sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#9e0b22").setFontColor("#ffffff");
+      sheet.setFrozenRows(1);
+    }
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var lastRow = sheet.getLastRow();
+    var codeRowMap = {};
+    if (lastRow > 1) {
+      var existingCodes = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+      for (var i = 0; i < existingCodes.length; i++) {
+        var c = String(existingCodes[i][0] || "").trim();
+        if (c) codeRowMap[c] = i + 2;
+      }
+    }
+
+    var synced = 0;
+    for (var j = 0; j < orders.length; j++) {
+      var o = orders[j];
+      if (!o || !o.code) continue;
+      if (FILTER_ONLY_OANH) {
+        var ae = String(o.assigneeEmail || "").toLowerCase();
+        var an = String(o.assigneeName || "").toLowerCase();
+        if (ae.indexOf("oanh") === -1 && an.indexOf("oanh") === -1) continue;
+      }
+      var rowVals = [
+        o.code || "",
+        o.statusLabel || "",
+        o.senderName || "",
+        o.senderEmail || "",
+        o.department || "",
+        o.docType || "",
+        o.assigneeDisplay || o.assigneeName || o.assigneeEmail || "",
+        Number(o.cost) || 0,
+        o.priorityLabel || "",
+        o.sentDate || "",
+        o.deadline || "",
+        o.content || "",
+        o.note || "",
+        o.cancelReason || "",
+        o.ratingText || "",
+        o.updatedAt || ""
+      ];
+      if (codeRowMap[o.code]) {
+        sheet.getRange(codeRowMap[o.code], 1, 1, headers.length).setValues([rowVals]);
+      } else {
+        sheet.appendRow(rowVals);
+        codeRowMap[o.code] = sheet.getLastRow();
+      }
+      synced++;
+    }
+    return synced;
+  } finally {
+    lock.releaseLock();
+  }
 }</pre>
         </div>
 

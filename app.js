@@ -5417,10 +5417,90 @@ function orderSubscribe(mode) {
   }, err => orderSwitchToLocal(err && err.message));
 }
 
+function orderToSheetRowPayload(o) {
+  if (!o) return null;
+  const stMeta = orderStatusMeta(o.status);
+  const prMeta = ORDER_PRIORITY[o.priority] || ORDER_PRIORITY.medium;
+  const cancelReason = o.cancelReason || (Array.isArray(o.history) ? (o.history.slice().reverse().find(h => h.status === 'rejected') || {}).note : '') || '';
+  const ratingText = Number(o.senderRating) > 0
+    ? `${o.senderRating}/5 ★${o.senderFeedback ? ' — ' + o.senderFeedback : ''}`
+    : '';
+  return {
+    code: o.code || o.id || '',
+    statusLabel: stMeta.label || o.status || '',
+    senderName: o.senderName || '',
+    senderEmail: o.senderEmail || '',
+    department: o.department || '',
+    docType: o.docType || '',
+    assigneeName: o.assigneeName || '',
+    assigneeEmail: o.assigneeEmail || '',
+    assigneeDisplay: o.assigneeName ? `${o.assigneeName} (${o.assigneeEmail || ''})` : (o.assigneeEmail || ''),
+    cost: Number(o.cost) || 0,
+    priorityLabel: prMeta.label || o.priority || '',
+    sentDate: o.sentDate ? formatVNDate(o.sentDate) : '',
+    deadline: o.deadline ? formatVNDate(o.deadline) : '',
+    content: o.content || '',
+    note: o.note || '',
+    cancelReason,
+    ratingText,
+    updatedAt: o.updatedAt ? formatVNDateTime(o.updatedAt) : formatVNDateTime(new Date())
+  };
+}
+
+function orderSyncToGoogleSheet(order) {
+  const webhookUrl = typeof getOTPWebhookUrl === 'function' ? getOTPWebhookUrl() : '';
+  if (!webhookUrl || !order || ORDER_DEMO_MODE) return;
+  const row = orderToSheetRowPayload(order);
+  if (!row || !row.code) return;
+  fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'sync_order_sheet',
+      order: row
+    })
+  }).catch(err => console.warn('Order → Google Sheet sync warning:', err));
+}
+
+async function orderSyncAllToGoogleSheet() {
+  const webhookUrl = typeof getOTPWebhookUrl === 'function' ? getOTPWebhookUrl() : '';
+  if (!webhookUrl) {
+    showToast('Chưa cấu hình link Google Apps Script (Webhook)!', 'error');
+    return;
+  }
+  const src = Array.isArray(orderList) ? orderList : [];
+  if (!src.length) {
+    showToast('Hiện chưa có Order nào để đồng bộ sang Google Sheet.', 'info');
+    return;
+  }
+  const rows = src.map(orderToSheetRowPayload).filter(Boolean);
+  showToast(`⏳ Đang đồng bộ ${rows.length} Order sang Google Sheet...`, 'info');
+  try {
+    const resp = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'sync_orders_bulk',
+        orders: rows
+      })
+    });
+    const res = await resp.json();
+    if (res && res.ok) {
+      showToast(`✅ Đã đồng bộ ${res.count || rows.length} Order vào Google Sheet thành công!`, 'success');
+    } else {
+      showToast('⚠️ Không thể ghi vào Google Sheet: ' + ((res && res.error) || 'Vui lòng kiểm tra lại Mã.gs và quyền chia sẻ Sheet'), 'error');
+    }
+  } catch (err) {
+    console.warn('Bulk order sheet sync error:', err);
+    showToast('⚠️ Lỗi kết nối Google Apps Script khi đồng bộ Sheet.', 'error');
+  }
+}
+
 async function orderPersist(order) {
   order.updatedAt = orderNowISO();
   const idx = orderList.findIndex(o => o.id === order.id);
   if (idx > -1) orderList[idx] = order; else orderList.unshift(order);
+  orderSyncToGoogleSheet(order);
   if (orderUseLocal || !fbDb) {
     const all = orderLoadLocal();
     const j = all.findIndex(o => o.id === order.id);
@@ -6666,6 +6746,7 @@ function orderRenderInbox(containerId = 'orders-inbox-root', isDemo = false) {
       <div class="flex items-center gap-3"><div class="w-11 h-11 rounded-2xl crimson-card-header flex items-center justify-center shadow"><i data-lucide="mail-open" class="w-5 h-5"></i></div>
         <div><div class="font-extrabold text-slate-800">Hộp Tiếp Nhận Hồ Sơ</div><div class="text-[11px] text-slate-500">Yêu cầu từ các phòng ban gửi tới — kéo thả thẻ để đổi trạng thái</div></div></div>
       <div class="flex flex-wrap items-center gap-2">${satisfactionBadge}${scopeToggle}
+        ${!isDemo ? `<button onclick="orderSyncAllToGoogleSheet()" class="order-btn-ghost order-btn-xs text-emerald-700 border-emerald-200 hover:bg-emerald-50"><i data-lucide="sheet" class="w-3.5 h-3.5"></i>Đồng bộ Google Sheet</button>` : ''}
         <button onclick="orderCopyPortalLink()" class="order-btn-ghost order-btn-xs"><i data-lucide="link" class="w-3.5 h-3.5"></i>Copy link Cổng Tiếp Nhận</button>
         ${!isDemo ? `<button onclick="location.hash='order'" class="order-btn-primary order-btn-xs"><i data-lucide="external-link" class="w-3.5 h-3.5"></i>Mở Cổng Tiếp Nhận</button>` : ''}
       </div>
