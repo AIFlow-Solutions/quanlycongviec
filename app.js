@@ -5529,16 +5529,24 @@ async function orderSyncAllToGoogleSheet() {
     return;
   }
   const rows = [];
-  const seenCodes = new Set();
+  const seenOrderIds = new Set();
+  const seenSheetCodes = new Set();
 
   // 1. Toàn bộ Order từ Cổng Tiếp Nhận (#order)
   const src = Array.isArray(orderList) ? orderList : [];
   src.forEach(o => {
+    if (!o) return;
+    if (o.id) seenOrderIds.add(o.id);
     const r = orderToSheetRowPayload(o);
-    if (r && r.code && !seenCodes.has(r.code)) {
-      seenCodes.add(r.code);
-      rows.push(r);
+    if (!r) return;
+    let code = String(r.code || o.id || '').trim();
+    if (!code) code = 'ORD-' + Date.now();
+    if (seenSheetCodes.has(code)) {
+      code = `${code} [${String(o.id || rows.length).slice(-4)}]`;
     }
+    r.code = code;
+    seenSheetCodes.add(code);
+    rows.push(r);
   });
 
   // 2. Toàn bộ Hồ sơ nhân viên tạo trực tiếp trong Bảng Hồ sơ (teamWorkspaces / workspaceData)
@@ -5549,10 +5557,19 @@ async function orderSyncAllToGoogleSheet() {
   wsList.forEach(ws => {
     if (!ws || !Array.isArray(ws.tasks)) return;
     ws.tasks.forEach(t => {
-      if (!t || !t.code || seenCodes.has(t.code)) return;
-      seenCodes.add(t.code);
+      if (!t) return;
+      // Chỉ bỏ qua nếu đây đúng là bản sao tự động của 1 Order đã nằm ở mục 1
+      if (t.sourceOrderId && seenOrderIds.has(t.sourceOrderId)) return;
       const r = taskToSheetRowPayload(t, ws);
-      if (r) rows.push(r);
+      if (!r) return;
+      let code = String(r.code || t.id || '').trim();
+      if (!code) code = 'HS-' + String(t.id || rows.length).slice(-6);
+      if (seenSheetCodes.has(code)) {
+        code = `${code} [${String(t.id || rows.length).slice(-4)}]`;
+      }
+      r.code = code;
+      seenSheetCodes.add(code);
+      rows.push(r);
     });
   });
 
@@ -5572,7 +5589,7 @@ async function orderSyncAllToGoogleSheet() {
     });
     const res = await resp.json();
     if (res && res.ok) {
-      showToast(`✅ Đã đồng bộ ${res.count || rows.length} Hồ sơ & Order vào Google Sheet thành công!`, 'success');
+      showToast(`✅ Đã đồng bộ ${res.count || rows.length}/${rows.length} Hồ sơ & Order vào Google Sheet thành công!`, 'success');
     } else {
       showToast('⚠️ Không thể ghi vào Google Sheet: ' + ((res && res.error) || 'Vui lòng kiểm tra lại Mã.gs và quyền chia sẻ Sheet'), 'error');
     }
